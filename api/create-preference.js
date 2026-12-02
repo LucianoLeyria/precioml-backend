@@ -30,6 +30,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'installationId inválido' });
   }
 
+  // MercadoPago exige payer_email para crear la suscripción.
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(email || '')) || String(email).length > 200) {
+    return res.status(400).json({ error: 'email_required' });
+  }
+
   // Si ya tiene premium activo, no crear nueva suscripción
   const existing = await redis.get('pml:premium:' + installationId);
   if (existing) {
