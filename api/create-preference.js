@@ -3,6 +3,7 @@
 // POST /api/create-preference  { installationId: "uuid", email: "..." }
 import { MercadoPagoConfig, PreApproval } from 'mercadopago';
 import { Redis } from '@upstash/redis';
+import { reportError } from './_lib.js';
 
 const mp = new MercadoPagoConfig({
   accessToken: process.env.MP_ACCESS_TOKEN,
@@ -71,6 +72,7 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error('[PrecioML] PreApproval error:', err);
+    await reportError('checkout (crear suscripcion)', err?.message || JSON.stringify(err));
     return res.status(500).json({ error: 'Error creando suscripción' });
   }
 }

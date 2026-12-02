@@ -67,6 +67,28 @@ export function isMlUrl(url) {
   }
 }
 
+// Registra un error operativo (pagos, webhook) para el dueño: queda en Redis
+// (se ve en el dashboard admin) y manda un mail, máximo 1 por tipo por hora
+// para no llenar la casilla. Nunca tira: un fallo acá no debe romper el request.
+export async function reportError(kind, detail) {
+  try {
+    const text = String(detail ?? '').slice(0, 500);
+    await redis.lpush('pml:errors', JSON.stringify({ at: Date.now(), kind, detail: text }));
+    await redis.ltrim('pml:errors', 0, 49);
+    const first = await redis.set('pml:errors:mail:' + kind, '1', { nx: true, ex: 3600 });
+    if (first && process.env.RESEND_API_KEY) {
+      await sendEmail({
+        to: process.env.OWNER_EMAIL || 'leyrialu@gmail.com',
+        subject: '[PrecioML] Error en ' + kind,
+        html: '<p>Se registró un error en <b>' + escHtml(kind) + '</b>:</p><pre>' + escHtml(text) +
+          '</pre><p>Más detalle en el panel admin y en los logs de Vercel. Si el error se repite, solo recibís un mail por hora.</p>',
+      });
+    }
+  } catch (e) {
+    console.error('[reportError] fallo:', e?.message);
+  }
+}
+
 export async function sendEmail({ to, subject, html }) {
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',

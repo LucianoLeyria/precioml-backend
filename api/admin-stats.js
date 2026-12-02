@@ -251,6 +251,19 @@ function render(data){
   var emails=data.registeredEmails||[];
   var h='';
 
+  var errs=data.errors||[];
+  if(errs.length){
+    var esc=function(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');};
+    h+='<div class="box" style="border:1px solid #ef4444;margin-bottom:16px">';
+    h+='<h3 style="color:#ef4444">Errores recientes ('+errs.length+') - pagos y webhook<\/h3>';
+    h+='<table><thead><tr><th>Cuando<\/th><th>Tipo<\/th><th>Detalle<\/th><\/tr><\/thead><tbody>';
+    errs.slice(0,10).forEach(function(e){
+      h+='<tr><td style="color:#64748b;white-space:nowrap">'+new Date(e.at).toLocaleString('es-AR')+'<\/td>'+
+        '<td style="font-weight:600">'+esc(e.kind)+'<\/td><td style="color:#94a3b8">'+esc(e.detail)+'<\/td><\/tr>';
+    });
+    h+='<\/tbody><\/table><\/div>';
+  }
+
   var churnColor=biz.churnRate!==null&&biz.churnRate>10?'#ef4444':'#22c55e';
   h+='<div class="mrr-hero">';
   h+='<div class="mrr-main">';
@@ -662,8 +675,18 @@ export default async function handler(req, res) {
     const registeredEmails = [...emailMap.values()]
       .sort((a, b) => (b.firstSeen || 0) - (a.firstSeen || 0));
 
+    // Errores operativos recientes (checkout / webhook), ver reportError en _lib.js
+    let recentErrors = [];
+    try {
+      const rawErrs = (await redis.lrange('pml:errors', 0, 19)) || [];
+      recentErrors = rawErrs.map(e => (typeof e === 'string' ? JSON.parse(e) : e));
+    } catch (e) {
+      console.error('[admin-stats] errors read:', e.message);
+    }
+
     return res.status(200).json({
       generatedAt: new Date().toISOString(),
+      errors: recentErrors,
       installs: {
         total: installIds.length,
         items: installItems,

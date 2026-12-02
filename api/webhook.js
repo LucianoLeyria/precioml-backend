@@ -11,6 +11,7 @@
 //     repeticion sumaba otros 30 dias de premium.
 import { MercadoPagoConfig, Payment } from 'mercadopago';
 import { Redis } from '@upstash/redis';
+import { reportError } from './_lib.js';
 
 const mp = new MercadoPagoConfig({
   accessToken: process.env.MP_ACCESS_TOKEN,
@@ -144,6 +145,7 @@ export default async function handler(req, res) {
     return res.status(200).end();
   } catch (err) {
     console.error('[PrecioML] Webhook error:', err);
+    await reportError('webhook de pagos', err?.message || JSON.stringify(err));
     // 500 => MercadoPago reintenta (seguro ahora que hay idempotencia)
     return res.status(500).end();
   }
