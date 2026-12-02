@@ -43,7 +43,7 @@ export default async function handler(req, res) {
     const preApproval = new PreApproval(mp);
     const result = await preApproval.create({
       body: {
-        reason: 'PrecioML Premium — Historial y alertas de precios en MercadoLibre',
+        reason: 'PrecioML Premium - Historial y alertas de precios', // MP: max 60 caracteres
         external_reference: installationId,
         payer_email: email || undefined,
         auto_recurring: {
