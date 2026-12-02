@@ -1,17 +1,21 @@
 // ARCHIVO: api/webhook.js
-// Recibe notificaciones de MercadoPago:
+// Recibe notificaciones de pago de:
+//   MercadoPago (Argentina):
 //   - Primer pago de suscripción (type: payment, subscription_id presente)
 //   - Renovaciones mensuales automáticas (type: payment)
 //   - Cambios de estado de suscripción (type: subscription_preapproval)
+//   PayPal (resto de los países): se distingue por el header paypal-transmission-id
+//   - PAYMENT.SALE.COMPLETED (primer cobro y renovaciones)
+//   - BILLING.SUBSCRIPTION.CANCELLED / SUSPENDED / EXPIRED
 //
 // Cambios de seguridad/robustez:
 //   - Se procesa ANTES de responder (en Vercel lo que corre despues de
 //     res.end() puede cortarse y el pago quedaba sin activar).
-//   - Idempotencia por paymentId: MP reintenta notificaciones y antes cada
-//     repeticion sumaba otros 30 dias de premium.
+//   - Idempotencia por id de pago: los proveedores reintentan notificaciones y
+//     antes cada repeticion sumaba otros 30 dias de premium.
 import { MercadoPagoConfig, Payment } from 'mercadopago';
 import { Redis } from '@upstash/redis';
-import { reportError } from './_lib.js';
+import { reportError, paypalApi } from './_lib.js';
 
 const mp = new MercadoPagoConfig({
   accessToken: process.env.MP_ACCESS_TOKEN,
@@ -23,14 +27,155 @@ const redis = new Redis({
 });
 
 const PAYMENT_DEDUP_TTL = 90 * 24 * 3600; // 90 dias
+const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
+
+// Suma 30 dias de Premium a la instalacion (acumula si ya tenia tiempo).
+// dedupKey evita procesar dos veces el mismo pago. Devuelve false si ya estaba procesado.
+async function activatePremium({ installationId, dedupKey, paymentId, amount, currency, email, subscriptionId, method }) {
+  // SET NX devuelve null si la key ya existia.
+  const firstTime = await redis.set(dedupKey, installationId, { nx: true, ex: PAYMENT_DEDUP_TTL });
+  if (!firstTime) {
+    console.log('[PrecioML] Pago ya procesado, se ignora:', dedupKey);
+    return false;
+  }
+
+  try {
+    const payerEmail = email || null;
+    const now = Date.now();
+
+    // Leer premium existente para acumular tiempo correctamente
+    const existingRaw = await redis.get('pml:premium:' + installationId);
+    const existing = existingRaw
+      ? (typeof existingRaw === 'string' ? JSON.parse(existingRaw) : existingRaw)
+      : null;
+
+    // Si tiene premium activo, extender desde el expiresAt actual (no desde now)
+    const baseTime = (existing?.expiresAt && existing.expiresAt > now) ? existing.expiresAt : now;
+    const expiresAt = baseTime + THIRTY_DAYS;
+
+    const premiumData = {
+      premium: true,
+      activatedAt: existing?.activatedAt || now,
+      expiresAt,
+      plan: 'monthly',
+      method,
+      lastPaymentId: paymentId,
+      lastPaymentAt: now,
+      amount,
+      currency: currency || 'ARS',
+      email: payerEmail || existing?.email || null,
+      subscriptionId: subscriptionId || existing?.subscriptionId || null,
+      subscriptionCancelled: false, // reset si hubo cancel previo y pagó de nuevo
+    };
+
+    const ops = [
+      redis.set('pml:premium:' + installationId, JSON.stringify(premiumData)),
+      redis.zadd('pml:premium:expiries', { score: expiresAt, member: installationId }),
+    ];
+
+    // Índice email → installationId (para recuperacion verificada por mail)
+    if (payerEmail) {
+      ops.push(redis.set('pml:premium:email:' + payerEmail.toLowerCase(), installationId));
+    }
+
+    await Promise.all(ops);
+
+    const isRenewal = !!existing?.premium;
+    console.log('[PrecioML]', isRenewal ? 'Renovación' : 'Activación', method, 'premium para:', installationId, '| vence:', new Date(expiresAt).toISOString());
+    return true;
+  } catch (inner) {
+    // Si falló la activación, liberar la marca de idempotencia para que el
+    // reintento del proveedor pueda procesar este pago de nuevo.
+    await redis.del(dedupKey).catch(() => {});
+    throw inner;
+  }
+}
+
+// Marca la suscripcion como cancelada (no revoca el premium: expira naturalmente)
+async function markCancelled(installationId) {
+  if (!installationId) return;
+  const existing = await redis.get('pml:premium:' + installationId);
+  if (!existing) return;
+  const premiumData = typeof existing === 'string' ? JSON.parse(existing) : existing;
+  await redis.set(
+    'pml:premium:' + installationId,
+    JSON.stringify({ ...premiumData, subscriptionCancelled: true, cancelledAt: Date.now() })
+  );
+}
+
+// ── PayPal ───────────────────────────────────────────────────────────────
+async function handlePayPal(req, res) {
+  const event = req.body || {};
+
+  // Verificar la firma con PayPal: sin esto cualquiera podria "activar" Premium
+  // mandando un POST falso. Si falta PAYPAL_WEBHOOK_ID se rechaza.
+  if (!process.env.PAYPAL_WEBHOOK_ID) {
+    console.error('[PrecioML] PAYPAL_WEBHOOK_ID no configurado');
+    return res.status(500).end();
+  }
+  const verify = await paypalApi('/v1/notifications/verify-webhook-signature', {
+    method: 'POST',
+    body: {
+      auth_algo: req.headers['paypal-auth-algo'],
+      cert_url: req.headers['paypal-cert-url'],
+      transmission_id: req.headers['paypal-transmission-id'],
+      transmission_sig: req.headers['paypal-transmission-sig'],
+      transmission_time: req.headers['paypal-transmission-time'],
+      webhook_id: process.env.PAYPAL_WEBHOOK_ID,
+      webhook_event: event,
+    },
+  });
+  if (verify.verification_status !== 'SUCCESS') {
+    console.warn('[PrecioML] Webhook PayPal con firma invalida');
+    return res.status(400).end();
+  }
+
+  const type = event.event_type;
+  const resource = event.resource || {};
+
+  if (type === 'PAYMENT.SALE.COMPLETED') {
+    const saleId = resource.id;
+    const subscriptionId = resource.billing_agreement_id;
+    if (!saleId || !subscriptionId) return res.status(200).end();
+    if (resource.state && resource.state !== 'completed') return res.status(200).end();
+
+    // El custom_id (installationId) vive en la suscripcion, no en el pago
+    const sub = await paypalApi('/v1/billing/subscriptions/' + encodeURIComponent(subscriptionId));
+    const installationId = sub.custom_id;
+    if (!installationId) return res.status(200).end();
+
+    await activatePremium({
+      installationId,
+      dedupKey: 'pml:payment:pp:' + saleId,
+      paymentId: saleId,
+      amount: Number(resource.amount?.total) || null,
+      currency: resource.amount?.currency || 'USD',
+      email: sub.subscriber?.email_address,
+      subscriptionId,
+      method: 'paypal',
+    });
+    return res.status(200).end();
+  }
+
+  if (type === 'BILLING.SUBSCRIPTION.CANCELLED' || type === 'BILLING.SUBSCRIPTION.SUSPENDED' || type === 'BILLING.SUBSCRIPTION.EXPIRED') {
+    await markCancelled(resource.custom_id);
+    return res.status(200).end();
+  }
+
+  // Otros eventos (ACTIVATED, CREATED, etc.) no necesitan accion: el Premium se
+  // activa con el cobro (PAYMENT.SALE.COMPLETED).
+  return res.status(200).end();
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(200).end();
 
   try {
+    if (req.headers['paypal-transmission-id']) return await handlePayPal(req, res);
+
     const { type, data } = req.body || {};
 
-    // ── Manejo de cambios en la suscripción ─────────────────────────
+    // ── Manejo de cambios en la suscripción (MercadoPago) ─────────────
     if (type === 'subscription_preapproval') {
       const preapprovalId = data?.id;
       if (!preapprovalId) return res.status(200).end();
@@ -45,14 +190,7 @@ export default async function handler(req, res) {
       // Si el usuario canceló la suscripción, marcarla en Redis
       // (no revocamos el premium todavía, dejamos que expire naturalmente)
       if (sub.status === 'cancelled' && sub.external_reference) {
-        const existing = await redis.get('pml:premium:' + sub.external_reference);
-        if (existing) {
-          const premiumData = typeof existing === 'string' ? JSON.parse(existing) : existing;
-          await redis.set(
-            'pml:premium:' + sub.external_reference,
-            JSON.stringify({ ...premiumData, subscriptionCancelled: true, cancelledAt: Date.now() })
-          );
-        }
+        await markCancelled(sub.external_reference);
       }
       return res.status(200).end();
     }
@@ -78,75 +216,22 @@ export default async function handler(req, res) {
     const installationId = paymentData.external_reference;
     if (!installationId) return res.status(200).end();
 
-    // Idempotencia: si este pago ya fue procesado, no sumar tiempo de nuevo.
-    // SET NX devuelve null si la key ya existia.
-    const firstTime = await redis.set('pml:payment:' + paymentId, installationId, {
-      nx: true,
-      ex: PAYMENT_DEDUP_TTL,
+    await activatePremium({
+      installationId,
+      dedupKey: 'pml:payment:' + paymentId,
+      paymentId,
+      amount: paymentData.transaction_amount,
+      currency: 'ARS',
+      email: paymentData.payer?.email,
+      subscriptionId: paymentData.subscription_id,
+      method: 'mercadopago',
     });
-    if (!firstTime) {
-      console.log('[PrecioML] Pago ya procesado, se ignora:', paymentId);
-      return res.status(200).end();
-    }
-
-    try {
-      const payerEmail = paymentData.payer?.email || null;
-      const now = Date.now();
-      const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
-
-      // Leer premium existente para acumular tiempo correctamente
-      const existingRaw = await redis.get('pml:premium:' + installationId);
-      const existing = existingRaw
-        ? (typeof existingRaw === 'string' ? JSON.parse(existingRaw) : existingRaw)
-        : null;
-
-      // Si tiene premium activo, extender desde el expiresAt actual (no desde now)
-      const baseTime = (existing?.expiresAt && existing.expiresAt > now)
-        ? existing.expiresAt
-        : now;
-      const expiresAt = baseTime + THIRTY_DAYS;
-
-      const premiumData = {
-        premium: true,
-        activatedAt: existing?.activatedAt || now,
-        expiresAt,
-        plan: 'monthly',
-        method: 'mercadopago',
-        lastPaymentId: paymentId,
-        lastPaymentAt: now,
-        amount: paymentData.transaction_amount,
-        email: payerEmail || existing?.email || null,
-        subscriptionId: paymentData.subscription_id || existing?.subscriptionId || null,
-        subscriptionCancelled: false, // reset si hubo cancel previo y pagó de nuevo
-      };
-
-      const ops = [
-        redis.set('pml:premium:' + installationId, JSON.stringify(premiumData)),
-        redis.zadd('pml:premium:expiries', { score: expiresAt, member: installationId }),
-      ];
-
-      // Índice email → installationId (ya no se usa para migrar premium
-      // automaticamente, pero el dashboard/recuperacion verificada lo puede usar)
-      if (payerEmail) {
-        ops.push(redis.set('pml:premium:email:' + payerEmail.toLowerCase(), installationId));
-      }
-
-      await Promise.all(ops);
-
-      const isRenewal = !!existing?.premium;
-      console.log('[PrecioML]', isRenewal ? 'Renovación' : 'Activación', 'premium para:', installationId, '| vence:', new Date(expiresAt).toISOString());
-    } catch (inner) {
-      // Si falló la activación, liberar la marca de idempotencia para que el
-      // reintento de MP pueda procesar este pago de nuevo.
-      await redis.del('pml:payment:' + paymentId).catch(() => {});
-      throw inner;
-    }
 
     return res.status(200).end();
   } catch (err) {
     console.error('[PrecioML] Webhook error:', err);
     await reportError('webhook de pagos', err?.message || JSON.stringify(err));
-    // 500 => MercadoPago reintenta (seguro ahora que hay idempotencia)
+    // 500 => el proveedor reintenta (seguro ahora que hay idempotencia)
     return res.status(500).end();
   }
 }

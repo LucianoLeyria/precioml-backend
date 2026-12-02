@@ -67,6 +67,42 @@ export function isMlUrl(url) {
   }
 }
 
+// ─── PayPal (pagos fuera de Argentina) ───────────────────────────────────
+// Variables: PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_PLAN_ID,
+// PAYPAL_WEBHOOK_ID y, opcional, PAYPAL_ENV=sandbox (por defecto es live).
+export function paypalBase() {
+  return process.env.PAYPAL_ENV === 'sandbox' ? 'https://api-m.sandbox.paypal.com' : 'https://api-m.paypal.com';
+}
+
+export function paypalConfigured() {
+  return !!(process.env.PAYPAL_CLIENT_ID && process.env.PAYPAL_CLIENT_SECRET && process.env.PAYPAL_PLAN_ID);
+}
+
+async function paypalToken() {
+  const basic = Buffer.from(process.env.PAYPAL_CLIENT_ID + ':' + process.env.PAYPAL_CLIENT_SECRET).toString('base64');
+  const r = await fetch(paypalBase() + '/v1/oauth2/token', {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + basic, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=client_credentials',
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) throw new Error('PayPal auth ' + r.status + ': ' + JSON.stringify(j).slice(0, 200));
+  return j.access_token;
+}
+
+// Llama a la API REST de PayPal. Devuelve el JSON; lanza si la respuesta no es 2xx.
+export async function paypalApi(path, { method = 'GET', body } = {}) {
+  const token = await paypalToken();
+  const r = await fetch(paypalBase() + path, {
+    method,
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('PayPal ' + path + ' ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
+  return j;
+}
+
 // Registra un error operativo (pagos, webhook) para el dueño: queda en Redis
 // (se ve en el dashboard admin) y manda un mail, máximo 1 por tipo por hora
 // para no llenar la casilla. Nunca tira: un fallo acá no debe romper el request.

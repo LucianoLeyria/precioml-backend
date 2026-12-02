@@ -168,8 +168,18 @@ export default async function handler(req, res) {
   }
 }
 
+// Formato de precio según el país del item (prefijo MLA/MLM/...)
+const SITE_FMT = {
+  MLA: ['$ ', 'es-AR'], MLM: ['$', 'es-MX'], MCO: ['$ ', 'es-CO'], MLC: ['$', 'es-CL'],
+  MLU: ['$ ', 'es-UY'], MLB: ['R$ ', 'pt-BR'], MPE: ['S/ ', 'es-PE'], MLV: ['$ ', 'es-VE'],
+};
+function priceFmtFor(mlItemId) {
+  const [sym, loc] = SITE_FMT[String(mlItemId || '').slice(0, 3).toUpperCase()] || SITE_FMT.MLA;
+  return (p) => `${sym}${Math.round(p).toLocaleString(loc)}`;
+}
+
 async function sendAlertEmail(alert, currentPrice) {
-  const fmt = (p) => `$ ${Math.round(p).toLocaleString('es-AR')}`;
+  const fmt = priceFmtFor(alert.mlItemId);
   const savingPct = Math.round(((alert.targetPrice - currentPrice) / alert.targetPrice) * 100);
 
   const html = `<!DOCTYPE html>
@@ -219,7 +229,7 @@ Enviado por <a href="${process.env.PUBLIC_URL || 'https://precioml-backend.verce
 }
 
 async function sendChangeEmail(alert, oldPrice, newPrice) {
-  const fmt = (p) => `$ ${Math.round(p).toLocaleString('es-AR')}`;
+  const fmt = priceFmtFor(alert.mlItemId);
   const wentDown = newPrice < oldPrice;
   const color = wentDown ? '#00a650' : '#e74c3c';
   const arrowEntity = wentDown ? '&darr;' : '&uarr;';

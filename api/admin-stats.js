@@ -158,7 +158,7 @@ async function sendTestDigest(){
 function fmt(ts){if(!ts)return '-';return new Date(ts).toLocaleDateString('es-AR',{day:'numeric',month:'short',year:'numeric'});}
 function ars(n){if(n===null||n===undefined)return '-';return '$'+Math.round(n).toLocaleString('es-AR');}
 function na(v,sfx){return v===null||v===undefined?'<span class="na">sin datos<\/span>':v+(sfx||'');}
-function mp(method){var m={mercadopago:'blue',promo:'orange',test:'orange',lifetime:'purple',unknown:'grey'};return '<span class="pill '+(m[method]||'blue')+'">'+method+'<\/span>';}
+function mp(method){var m={mercadopago:'blue',paypal:'green',promo:'orange',test:'orange',lifetime:'purple',unknown:'grey'};return '<span class="pill '+(m[method]||'blue')+'">'+method+'<\/span>';}
 
 function filterEmails(){
   var q=document.getElementById('email-filter').value.toLowerCase();
@@ -269,7 +269,7 @@ function render(data){
   h+='<div class="mrr-main">';
   h+='<div class="mrr-tag">Monthly Recurring Revenue<\/div>';
   h+='<div class="mrr-val">'+ars(biz.mrr)+'<\/div>';
-  h+='<div class="mrr-sub">'+pre.active+' suscriptor'+(pre.active!==1?'es':'')+' activo'+(pre.active!==1?'s':'')+' - plan mensual<\/div>';
+  h+='<div class="mrr-sub">'+pre.active+' suscriptor'+(pre.active!==1?'es':'')+' activo'+(pre.active!==1?'s':'')+' - plan mensual'+(biz.mrrUsd>0?' - PayPal: US$ '+biz.mrrUsd.toFixed(2)+'/mes (aparte, en dolares)':'')+'<\/div>';
   h+='<\/div>';
   h+='<div class="mrr-aside">';
   h+='<div class="mrr-stat">';
@@ -410,7 +410,7 @@ function render(data){
       h+='<tr>'+
         '<td style="font-weight:500">'+(u.email||'<span style="color:#475569">-<\/span>')+'<\/td>'+
         '<td>'+mp(u.method)+'<\/td>'+
-        '<td style="font-weight:600;color:#e2e8f0">'+(u.amount?ars(u.amount):'-')+'<\/td>'+
+        '<td style="font-weight:600;color:#e2e8f0">'+(u.amount?(u.currency==='USD'?'US$ '+u.amount:ars(u.amount)):'-')+'<\/td>'+
         '<td style="color:#64748b">'+fmt(u.activatedAt)+'<\/td>'+
         '<td style="color:#64748b">'+fmt(u.expiresAt)+'<\/td>'+
         '<td>'+estado+'<\/td>'+
@@ -423,7 +423,7 @@ function render(data){
 
   chartI=drawBarChart(chartI,'ci',bucket(ins.items,'installedAt',PERIOD),'Instalaciones','#3483fa');
   chartA=drawBarChart(chartA,'ca',bucket(al.items,'createdAt',PERIOD),'Alertas','#2dd4bf');
-  var revenueItems=(acts||[]).filter(function(a){return a.amount;});
+  var revenueItems=(acts||[]).filter(function(a){return a.amount&&a.currency!=='USD';});
   chartR=drawBarChart(chartR,'cr',bucket(revenueItems,'activatedAt',PERIOD,'amount'),'Ingresos','#a78bfa');
 
   if(chartM){chartM.destroy();chartM=null;}
@@ -528,7 +528,7 @@ export default async function handler(req, res) {
       premiumIds.map(({ id }) => redis.get('pml:premium:' + id))
     );
 
-    let activePremium = 0, expiredPremium = 0, mrr = 0;
+    let activePremium = 0, expiredPremium = 0, mrr = 0, mrrUsd = 0;
     let cancelledCount = 0, renewedCount = 0;
     let retainedCount = 0, eligibleForRetention = 0;
     let expiredThisMonth = 0;
@@ -546,6 +546,9 @@ export default async function handler(req, res) {
 
       if (isActive && data.method === 'mercadopago' && data.amount) {
         mrr += Number(data.amount);
+      }
+      if (isActive && data.method === 'paypal' && data.amount) {
+        mrrUsd += Number(data.amount);
       }
 
       if (!isActive) {
@@ -571,6 +574,7 @@ export default async function handler(req, res) {
         method,
         plan: data.plan || 'monthly',
         amount: data.amount || null,
+        currency: data.currency || 'ARS',
         activatedAt: data.activatedAt,
         expiresAt: data.expiresAt,
         active: isActive,
@@ -702,6 +706,7 @@ export default async function handler(req, res) {
       },
       business: {
         mrr,
+        mrrUsd,
         churnRate,
         retentionRate,
         retainedCount,

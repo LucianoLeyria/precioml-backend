@@ -3,7 +3,7 @@
 // POST /api/create-preference  { installationId: "uuid", email: "..." }
 import { MercadoPagoConfig, PreApproval } from 'mercadopago';
 import { Redis } from '@upstash/redis';
-import { reportError } from './_lib.js';
+import { reportError, paypalApi, paypalConfigured } from './_lib.js';
 
 const mp = new MercadoPagoConfig({
   accessToken: process.env.MP_ACCESS_TOKEN,
@@ -42,6 +42,41 @@ export default async function handler(req, res) {
     const now = Date.now();
     if (data.premium && data.expiresAt && data.expiresAt > now) {
       return res.status(200).json({ alreadyPremium: true });
+    }
+  }
+
+  // Fuera de Argentina se cobra con PayPal (suscripción mensual en USD).
+  // La extensión manda provider:'paypal' cuando el sitio de MercadoLibre no es .com.ar
+  if (req.body?.provider === 'paypal') {
+    if (!paypalConfigured()) return res.status(503).json({ error: 'paypal_not_configured' });
+    try {
+      const sub = await paypalApi('/v1/billing/subscriptions', {
+        method: 'POST',
+        body: {
+          plan_id: process.env.PAYPAL_PLAN_ID,
+          custom_id: installationId, // vuelve en el webhook para saber a quién activar
+          subscriber: { email_address: email },
+          application_context: {
+            brand_name: 'PrecioML',
+            user_action: 'SUBSCRIBE_NOW',
+            shipping_preference: 'NO_SHIPPING',
+            return_url: BASE + '/api/premium-result?status=success',
+            cancel_url: BASE + '/api/premium-result?status=failure',
+          },
+        },
+      });
+      const approve = (sub.links || []).find(l => l.rel === 'approve');
+      if (!approve?.href) throw new Error('PayPal no devolvió link de aprobación');
+      await redis.set(
+        'pml:subscription:' + installationId,
+        JSON.stringify({ provider: 'paypal', preapprovalId: sub.id, createdAt: Date.now(), email }),
+        { ex: 400 * 24 * 3600 }
+      );
+      return res.status(200).json({ checkoutUrl: approve.href, preapprovalId: sub.id, provider: 'paypal' });
+    } catch (err) {
+      console.error('[PrecioML] PayPal subscription error:', err);
+      await reportError('checkout PayPal', err?.message || JSON.stringify(err));
+      return res.status(500).json({ error: 'Error creando suscripción' });
     }
   }
 
