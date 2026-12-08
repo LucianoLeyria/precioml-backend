@@ -55,7 +55,9 @@ export default async function handler(req, res) {
         body: {
           plan_id: process.env.PAYPAL_PLAN_ID,
           custom_id: installationId, // vuelve en el webhook para saber a quién activar
-          subscriber: { email_address: email },
+          // No se manda subscriber.email_address: PayPal lo ata a una cuenta concreta y
+          // falla con "Payer is associated with a different site" si es de otro país.
+          // Que la persona elija/inicie sesión con su cuenta en PayPal.
           application_context: {
             brand_name: 'PrecioML',
             user_action: 'SUBSCRIBE_NOW',
