@@ -77,7 +77,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ checkoutUrl: approve.href, preapprovalId: sub.id, provider: 'paypal' });
     } catch (err) {
       console.error('[PrecioML] PayPal subscription error:', err);
-      await reportError('checkout PayPal', err?.message || JSON.stringify(err));
+      await reportError('checkout PayPal', `${err?.message || JSON.stringify(err)} | mail: ${email} | instalacion: ${String(installationId).slice(0, 8)}`);
       return res.status(500).json({ error: 'Error creando suscripción' });
     }
   }
@@ -114,7 +114,7 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error('[PrecioML] PreApproval error:', err);
-    await reportError('checkout (crear suscripcion)', err?.message || JSON.stringify(err));
+    await reportError('checkout (crear suscripcion)', `${err?.message || JSON.stringify(err)} | mail: ${email} | instalacion: ${String(installationId).slice(0, 8)}`);
     return res.status(500).json({ error: 'Error creando suscripción' });
   }
 }
