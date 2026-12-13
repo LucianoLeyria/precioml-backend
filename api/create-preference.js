@@ -50,8 +50,10 @@ export default async function handler(req, res) {
   // viejas no lo mandan: ahí se decide por el país de la conexión (Vercel).
   const country = String(req.headers['x-vercel-ip-country'] || '').toUpperCase();
   const provider = req.body?.provider;
+  // Regla: MercadoPago (cuenta argentina) solo para conexiones de Argentina.
+  // Cualquier otro país → PayPal, aunque la extensión pida mercadopago.
   const wantsPaypal = provider === 'paypal' ||
-    (!provider && country && country !== 'AR' && paypalConfigured());
+    (country && country !== 'AR' && paypalConfigured());
 
   async function paypalCheckout() {
     if (!paypalConfigured()) return res.status(503).json({ error: 'paypal_not_configured' });
