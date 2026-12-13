@@ -113,31 +113,46 @@ async function handlePayPal(req, res) {
     console.error('[PrecioML] PAYPAL_WEBHOOK_ID no configurado');
     return res.status(500).end();
   }
-  const verify = await paypalApi('/v1/notifications/verify-webhook-signature', {
-    method: 'POST',
-    body: {
-      auth_algo: req.headers['paypal-auth-algo'],
-      cert_url: req.headers['paypal-cert-url'],
-      transmission_id: req.headers['paypal-transmission-id'],
-      transmission_sig: req.headers['paypal-transmission-sig'],
-      transmission_time: req.headers['paypal-transmission-time'],
-      webhook_id: process.env.PAYPAL_WEBHOOK_ID,
-      webhook_event: event,
-    },
-  });
-  if (verify.verification_status !== 'SUCCESS') {
-    console.warn('[PrecioML] Webhook PayPal con firma invalida');
-    return res.status(400).end();
-  }
-
   const type = event.event_type;
   const resource = event.resource || {};
+
+  // 1) Firma del webhook. 2) Si la firma no pasa (p. ej. el JSON se re-serializó
+  // distinto), se confirma el hecho consultando la API de PayPal con nuestras
+  // credenciales: un evento falso no puede pasar esa consulta.
+  let verified = false;
+  try {
+    const verify = await paypalApi('/v1/notifications/verify-webhook-signature', {
+      method: 'POST',
+      body: {
+        auth_algo: req.headers['paypal-auth-algo'],
+        cert_url: req.headers['paypal-cert-url'],
+        transmission_id: req.headers['paypal-transmission-id'],
+        transmission_sig: req.headers['paypal-transmission-sig'],
+        transmission_time: req.headers['paypal-transmission-time'],
+        webhook_id: process.env.PAYPAL_WEBHOOK_ID,
+        webhook_event: event,
+      },
+    });
+    verified = verify.verification_status === 'SUCCESS';
+  } catch (e) {
+    console.warn('[PrecioML] Verificacion de firma PayPal fallo:', e?.message);
+  }
 
   if (type === 'PAYMENT.SALE.COMPLETED') {
     const saleId = resource.id;
     const subscriptionId = resource.billing_agreement_id;
     if (!saleId || !subscriptionId) return res.status(200).end();
-    if (resource.state && resource.state !== 'completed') return res.status(200).end();
+
+    if (!verified) {
+      let sale = null;
+      try { sale = await paypalApi('/v1/payments/sale/' + encodeURIComponent(saleId)); } catch {}
+      if (!sale || sale.state !== 'completed' || sale.billing_agreement_id !== subscriptionId) {
+        console.warn('[PrecioML] Webhook PayPal no verificable, se rechaza:', saleId);
+        return res.status(400).end();
+      }
+    } else if (resource.state && resource.state !== 'completed') {
+      return res.status(200).end();
+    }
 
     // El custom_id (installationId) vive en la suscripcion, no en el pago
     const sub = await paypalApi('/v1/billing/subscriptions/' + encodeURIComponent(subscriptionId));
@@ -158,7 +173,17 @@ async function handlePayPal(req, res) {
   }
 
   if (type === 'BILLING.SUBSCRIPTION.CANCELLED' || type === 'BILLING.SUBSCRIPTION.SUSPENDED' || type === 'BILLING.SUBSCRIPTION.EXPIRED') {
-    await markCancelled(resource.custom_id);
+    let customId = resource.custom_id;
+    if (!verified) {
+      // Confirmar el estado real de la suscripcion en PayPal
+      let sub = null;
+      try { sub = await paypalApi('/v1/billing/subscriptions/' + encodeURIComponent(resource.id)); } catch {}
+      if (!sub || !['CANCELLED', 'SUSPENDED', 'EXPIRED'].includes(sub.status)) {
+        return res.status(400).end();
+      }
+      customId = sub.custom_id;
+    }
+    await markCancelled(customId);
     return res.status(200).end();
   }
 

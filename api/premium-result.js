@@ -32,7 +32,19 @@ export default function handler(req, res) {
     },
   };
 
-  const cfg = configs[status] || configs.failure;
+  // PayPal vuelve con subscription_id / ba_token. El Premium se activa cuando
+  // llega el cobro (webhook), que puede tardar unos segundos.
+  const isPaypal = !!(req.query.subscription_id || req.query.ba_token);
+  const cfg = (status === 'success' && isPaypal)
+    ? {
+        emoji: '🎉',
+        title: '¡Suscripción aprobada!',
+        message: 'Tu Premium de PrecioML se activa en unos segundos.',
+        sub: 'Volvé a la extensión: se actualiza sola. Si no aparece en unos minutos, reabrí el popup de PrecioML.',
+        color: '#00a650',
+        bg: '#f0fff6',
+      }
+    : (configs[status] || configs.failure);
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.status(200).send(`<!DOCTYPE html>
