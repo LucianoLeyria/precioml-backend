@@ -46,8 +46,14 @@ export default async function handler(req, res) {
   }
 
   // Fuera de Argentina se cobra con PayPal (suscripción mensual en USD).
-  // La extensión manda provider:'paypal' cuando el sitio de MercadoLibre no es .com.ar
-  if (req.body?.provider === 'paypal') {
+  // La extensión 2.3.0 manda provider ('paypal' o 'mercadopago'). Las versiones
+  // viejas no lo mandan: ahí se decide por el país de la conexión (Vercel).
+  const country = String(req.headers['x-vercel-ip-country'] || '').toUpperCase();
+  const provider = req.body?.provider;
+  const wantsPaypal = provider === 'paypal' ||
+    (!provider && country && country !== 'AR' && paypalConfigured());
+
+  async function paypalCheckout() {
     if (!paypalConfigured()) return res.status(503).json({ error: 'paypal_not_configured' });
     try {
       const sub = await paypalApi('/v1/billing/subscriptions', {
@@ -55,9 +61,7 @@ export default async function handler(req, res) {
         body: {
           plan_id: process.env.PAYPAL_PLAN_ID,
           custom_id: installationId, // vuelve en el webhook para saber a quién activar
-          // No se manda subscriber.email_address: PayPal lo ata a una cuenta concreta y
-          // falla con "Payer is associated with a different site" si es de otro país.
-          // Que la persona elija/inicie sesión con su cuenta en PayPal.
+          // No se manda subscriber.email_address: PayPal lo ata a una cuenta concreta.
           application_context: {
             brand_name: 'PrecioML',
             user_action: 'SUBSCRIBE_NOW',
@@ -81,6 +85,8 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: 'Error creando suscripción' });
     }
   }
+
+  if (wantsPaypal) return paypalCheckout();
 
   try {
     const preApproval = new PreApproval(mp);
@@ -114,6 +120,10 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error('[PrecioML] PreApproval error:', err);
+    // Cuenta de MercadoPago de otro país (p. ej. México) → cobrar con PayPal.
+    if (/different site/i.test(String(err?.message || '')) && paypalConfigured()) {
+      return paypalCheckout();
+    }
     await reportError('checkout (crear suscripcion)', `${err?.message || JSON.stringify(err)} | mail: ${email} | instalacion: ${String(installationId).slice(0, 8)}`);
     return res.status(500).json({ error: 'Error creando suscripción' });
   }
