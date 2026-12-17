@@ -55,13 +55,16 @@ export default async function handler(req, res) {
   const wantsPaypal = provider === 'paypal' ||
     (country && country !== 'AR' && paypalConfigured());
 
+  const annual = req.body?.plan === 'annual';
+
   async function paypalCheckout() {
     if (!paypalConfigured()) return res.status(503).json({ error: 'paypal_not_configured' });
+    if (annual && !process.env.PAYPAL_PLAN_ID_ANNUAL) return res.status(503).json({ error: 'annual_not_configured' });
     try {
       const sub = await paypalApi('/v1/billing/subscriptions', {
         method: 'POST',
         body: {
-          plan_id: process.env.PAYPAL_PLAN_ID,
+          plan_id: annual ? process.env.PAYPAL_PLAN_ID_ANNUAL : process.env.PAYPAL_PLAN_ID,
           custom_id: installationId, // vuelve en el webhook para saber a quién activar
           // No se manda subscriber.email_address: PayPal lo ata a una cuenta concreta.
           application_context: {
@@ -77,7 +80,7 @@ export default async function handler(req, res) {
       if (!approve?.href) throw new Error('PayPal no devolvió link de aprobación');
       await redis.set(
         'pml:subscription:' + installationId,
-        JSON.stringify({ provider: 'paypal', preapprovalId: sub.id, createdAt: Date.now(), email }),
+        JSON.stringify({ provider: 'paypal', plan: annual ? 'annual' : 'monthly', preapprovalId: sub.id, createdAt: Date.now(), email }),
         { ex: 400 * 24 * 3600 }
       );
       return res.status(200).json({ checkoutUrl: approve.href, preapprovalId: sub.id, provider: 'paypal' });
@@ -98,9 +101,9 @@ export default async function handler(req, res) {
         external_reference: installationId,
         payer_email: email || undefined,
         auto_recurring: {
-          frequency: 1,
+          frequency: annual ? 12 : 1,
           frequency_type: 'months',
-          transaction_amount: 2000,
+          transaction_amount: annual ? Number(process.env.MP_ANNUAL_ARS || 20000) : 2000,
           currency_id: 'ARS',
         },
         back_url: BASE + '/api/premium-result?status=success',
@@ -111,7 +114,7 @@ export default async function handler(req, res) {
     // Guardar el preapproval_id para poder gestionar la suscripción después
     await redis.set(
       'pml:subscription:' + installationId,
-      JSON.stringify({ preapprovalId: result.id, createdAt: Date.now(), email: email || null }),
+      JSON.stringify({ preapprovalId: result.id, plan: annual ? 'annual' : 'monthly', createdAt: Date.now(), email: email || null }),
       { ex: 400 * 24 * 3600 }
     );
 

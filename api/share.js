@@ -28,8 +28,13 @@ function renderSharePage(data) {
   var url = data.url ? escapeHtml(data.url) : null;
   var home = escapeHtml(process.env.PUBLIC_URL || 'https://precioml-backend.vercel.app');
 
+  var STORE_URL = 'https://chromewebstore.google.com/detail/precioml-historial-y-aler/ngkcgmlmjnohjdafkkfhjdhdhpaggcob';
+  var host = '';
+  try { host = new URL(data.url || '').hostname; } catch (e) {}
+  var loc = /\.com\.mx$|\.com\.pe$/.test(host) ? 'en-US' : /\.com\.br$/.test(host) ? 'pt-BR' : 'es-AR';
+  var sym = /\.com\.br$/.test(host) ? 'R$ ' : '$';
   function ars(n) {
-    return n === null || n === undefined ? '-' : '$' + Math.round(n).toLocaleString('es-AR');
+    return n === null || n === undefined ? '-' : sym + Math.round(n).toLocaleString(loc);
   }
 
   return '<!DOCTYPE html>' +
@@ -55,6 +60,8 @@ function renderSharePage(data) {
 '.box{background:#1e293b;border-radius:12px;padding:18px 20px;border:1px solid #334155;margin-bottom:18px}' +
 '.box h3{font-size:12px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:14px}' +
 '.cta{display:block;text-align:center;background:#3483fa;color:#fff;text-decoration:none;padding:13px;border-radius:10px;font-weight:600;font-size:14px}' +
+'.install{display:block;text-align:center;background:#22c55e;color:#06260f;text-decoration:none;padding:14px;border-radius:10px;font-weight:700;font-size:15px;margin-top:12px}' +
+'.install small{display:block;font-weight:500;font-size:12px;opacity:.8;margin-top:2px}' +
 '.footer{text-align:center;font-size:12px;color:#475569;margin-top:24px}' +
 '.footer a{color:#3483fa;text-decoration:none}' +
 '</style>' +
@@ -70,7 +77,8 @@ function renderSharePage(data) {
 '</div>' +
 '<div class="box"><h3>Evolucion del precio<\/h3><canvas id="chart"><\/canvas></div>' +
 (url ? '<a class="cta" href="' + url + '" target="_blank" rel="noopener">Ver producto en MercadoLibre<\/a>' : '') +
-'<div class="footer">Historial trackeado con <a href="' + home + '" target="_blank">PrecioML<\/a>, extension gratis para Chrome<\/div>' +
+'<a class="install" href="' + STORE_URL + '" target="_blank" rel="noopener">Instalar PrecioML gratis<small>Mira el historial real de cualquier producto y recibi alertas cuando baje<\/small><\/a>' +
+'<div class="footer">Historial trackeado con <a href="' + STORE_URL + '" target="_blank">PrecioML<\/a>, extension gratis para Chrome<\/div>' +
 '</div>' +
 '<script>' +
 'new Chart(document.getElementById("chart"),{type:"line",data:{labels:' + JSON.stringify(labels) + ',datasets:[{label:"Precio",data:' + JSON.stringify(prices) + ',borderColor:"#3483fa",backgroundColor:"rgba(52,131,250,.12)",fill:true,tension:.25,pointRadius:2}]},options:{plugins:{legend:{display:false}},scales:{x:{ticks:{color:"#64748b"},grid:{color:"#1e293b"}},y:{ticks:{color:"#64748b"},grid:{color:"#334155"}}}}});' +

@@ -178,6 +178,38 @@ function priceFmtFor(mlItemId) {
   return (p) => `${sym}${Math.round(p).toLocaleString(loc)}`;
 }
 
+
+// Mails en portugués para productos de Brasil (MLB). Reemplazo de frases conocidas.
+const PT_MAP = [
+  ['lang="es"', 'lang="pt-BR"'],
+  ['&iexcl;Bajo el precio! &mdash; PrecioML', 'O pre&ccedil;o baixou! &mdash; PrecioML'],
+  ['El producto que seguias bajo al precio que querias:', 'O produto que voc&ecirc; acompanhava chegou ao pre&ccedil;o que queria:'],
+  ['Precio actual', 'Pre&ccedil;o atual'], ['Tu objetivo', 'Seu objetivo'], ['Diferencia', 'Diferen&ccedil;a'],
+  [' menos', ' a menos'],
+  ['Ver publicacion', 'Ver an&uacute;ncio'],
+  ['Esta alerta ya fue desactivada. Crea una nueva desde la extension si queres seguir trackeando.', 'Este alerta j&aacute; foi desativado. Crie um novo pela extens&atilde;o se quiser continuar acompanhando.'],
+  ['Enviado por', 'Enviado por'],
+  ['El precio bajo', 'O pre&ccedil;o baixou'], ['El precio subio', 'O pre&ccedil;o subiu'],
+  ['Tenias activa la alerta de "cualquier cambio de precio" en:', 'Voc&ecirc; tinha o alerta de "qualquer mudan&ccedil;a de pre&ccedil;o" ativo em:'],
+  ['>Antes<', '>Antes<'], ['>Ahora<', '>Agora<'],
+  ['Esta alerta sigue activa, te avisamos de nuevo si vuelve a cambiar. Desactivala desde la extension cuando quieras.', 'Este alerta continua ativo; avisamos de novo se mudar outra vez. Desative pela extens&atilde;o quando quiser.'],
+];
+function toPt(text) {
+  let out = text;
+  for (const [es, pt] of PT_MAP) out = out.split(es).join(pt);
+  return out;
+}
+function localize(alert, subject, html) {
+  if (String(alert.mlItemId || '').toUpperCase().startsWith('MLB')) {
+    const subj = subject
+      .replace('Bajo de precio:', 'Preço baixou:')
+      .replace('El precio bajo:', 'O preço baixou:')
+      .replace('El precio subio:', 'O preço subiu:');
+    return { subject: subj, html: toPt(html) };
+  }
+  return { subject, html };
+}
+
 async function sendAlertEmail(alert, currentPrice) {
   const fmt = priceFmtFor(alert.mlItemId);
   const savingPct = Math.round(((alert.targetPrice - currentPrice) / alert.targetPrice) * 100);
@@ -221,8 +253,7 @@ Enviado por <a href="${process.env.PUBLIC_URL || 'https://precioml-backend.verce
     body: JSON.stringify({
       from: FROM_EMAIL,
       to: alert.email,
-      subject: `Bajo de precio: ${escHtml((alert.title || 'Tu producto').substring(0, 50))} - PrecioML`,
-      html,
+      ...localize(alert, `Bajo de precio: ${escHtml((alert.title || 'Tu producto').substring(0, 50))} - PrecioML`, html),
     }),
   });
   if (!response.ok) throw new Error(await response.text());
@@ -272,8 +303,7 @@ Enviado por <a href="${process.env.PUBLIC_URL || 'https://precioml-backend.verce
     body: JSON.stringify({
       from: FROM_EMAIL,
       to: alert.email,
-      subject: `El precio ${verb}: ${escHtml((alert.title || 'Tu producto').substring(0, 50))} - PrecioML`,
-      html,
+      ...localize(alert, `El precio ${verb}: ${escHtml((alert.title || 'Tu producto').substring(0, 50))} - PrecioML`, html),
     }),
   });
   if (!response.ok) throw new Error(await response.text());

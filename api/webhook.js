@@ -28,10 +28,11 @@ const redis = new Redis({
 
 const PAYMENT_DEDUP_TTL = 90 * 24 * 3600; // 90 dias
 const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
+const ANNUAL_DAYS = 365 * 24 * 60 * 60 * 1000;
 
 // Suma 30 dias de Premium a la instalacion (acumula si ya tenia tiempo).
 // dedupKey evita procesar dos veces el mismo pago. Devuelve false si ya estaba procesado.
-async function activatePremium({ installationId, dedupKey, paymentId, amount, currency, email, subscriptionId, method }) {
+async function activatePremium({ installationId, dedupKey, paymentId, amount, currency, email, subscriptionId, method, annual }) {
   // SET NX devuelve null si la key ya existia.
   const firstTime = await redis.set(dedupKey, installationId, { nx: true, ex: PAYMENT_DEDUP_TTL });
   if (!firstTime) {
@@ -51,13 +52,13 @@ async function activatePremium({ installationId, dedupKey, paymentId, amount, cu
 
     // Si tiene premium activo, extender desde el expiresAt actual (no desde now)
     const baseTime = (existing?.expiresAt && existing.expiresAt > now) ? existing.expiresAt : now;
-    const expiresAt = baseTime + THIRTY_DAYS;
+    const expiresAt = baseTime + (annual ? ANNUAL_DAYS : THIRTY_DAYS);
 
     const premiumData = {
       premium: true,
       activatedAt: existing?.activatedAt || now,
       expiresAt,
-      plan: 'monthly',
+      plan: annual ? 'annual' : 'monthly',
       method,
       lastPaymentId: paymentId,
       lastPaymentAt: now,
@@ -168,6 +169,7 @@ async function handlePayPal(req, res) {
       email: sub.subscriber?.email_address,
       subscriptionId,
       method: 'paypal',
+      annual: !!process.env.PAYPAL_PLAN_ID_ANNUAL && sub.plan_id === process.env.PAYPAL_PLAN_ID_ANNUAL,
     });
     return res.status(200).end();
   }
@@ -241,6 +243,13 @@ export default async function handler(req, res) {
     const installationId = paymentData.external_reference;
     if (!installationId) return res.status(200).end();
 
+    let annualMp = false;
+    try {
+      const rec = await redis.get('pml:subscription:' + installationId);
+      const recObj = rec ? (typeof rec === 'string' ? JSON.parse(rec) : rec) : null;
+      annualMp = recObj?.plan === 'annual' && Number(paymentData.transaction_amount) > 5000;
+    } catch { /* se trata como mensual */ }
+
     await activatePremium({
       installationId,
       dedupKey: 'pml:payment:' + paymentId,
@@ -250,6 +259,7 @@ export default async function handler(req, res) {
       email: paymentData.payer?.email,
       subscriptionId: paymentData.subscription_id,
       method: 'mercadopago',
+      annual: annualMp,
     });
 
     return res.status(200).end();
