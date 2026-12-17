@@ -516,13 +516,22 @@ export default async function handler(req, res) {
 
     // Premium
     const premiumEntries = await redis.zrange(
-      'pml:premium:expiries', '-inf', '+inf', { byScore: true, withScores: true }
+      'pml:premium:expiries', 0, -1, { withScores: true }
     );
 
-    const premiumIds = (premiumEntries || [])
-      .map(e => typeof e === 'object' && e.member !== undefined
-        ? { id: e.member, score: Number(e.score) } : null)
-      .filter(Boolean);
+    // Upstash devuelve una lista plana [id, score, id, score, ...]; versiones
+    // anteriores devolvian objetos {member, score}. Se aceptan ambos formatos.
+    const premiumIds = [];
+    if (Array.isArray(premiumEntries)) {
+      const first = premiumEntries[0];
+      if (first && typeof first === 'object' && first.member !== undefined) {
+        premiumEntries.forEach(e => premiumIds.push({ id: e.member, score: Number(e.score) }));
+      } else {
+        for (let i = 0; i + 1 < premiumEntries.length; i += 2) {
+          premiumIds.push({ id: String(premiumEntries[i]), score: Number(premiumEntries[i + 1]) });
+        }
+      }
+    }
 
     const premiumDataList = await Promise.all(
       premiumIds.map(({ id }) => redis.get('pml:premium:' + id))
