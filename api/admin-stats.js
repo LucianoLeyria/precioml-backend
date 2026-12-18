@@ -129,18 +129,17 @@ async function load(){
   }catch(e){c.innerHTML='<div style="background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.3);color:#ef4444;padding:12px 16px;border-radius:8px;font-size:13px">'+e.message+'<\/div>';}
 }
 
-async function delErr(at){
+async function delReq(q){
   try{
-    await fetch(window.location.href,{method:'DELETE',headers:{'Authorization':'Bearer '+S,'Content-Type':'application/json'},body:JSON.stringify({at:at})});
-  }catch(e){}
+    var r=await fetch('/api/admin-stats?del='+q,{method:'DELETE',headers:{'Authorization':'Bearer '+S}});
+    if(!r.ok){var j={};try{j=await r.json();}catch(e){}alert('No se pudo borrar ('+r.status+'): '+(j.error||''));return;}
+  }catch(e){alert('Error: '+e.message);return;}
   load();
 }
-async function delAllErrs(){
+function delErr(at){delReq(String(at));}
+function delAllErrs(){
   if(!confirm('Borrar todos los errores del panel?'))return;
-  try{
-    await fetch(window.location.href,{method:'DELETE',headers:{'Authorization':'Bearer '+S,'Content-Type':'application/json'},body:JSON.stringify({all:true})});
-  }catch(e){}
-  load();
+  delReq('all');
 }
 
 async function sendTestDigest(){
@@ -483,6 +482,28 @@ export default async function handler(req, res) {
 
   if (auth !== `Bearer ${process.env.ADMIN_SECRET}`) {
     return res.status(401).json({ error: 'No autorizado' });
+  }
+
+  // Borrar errores de pago del panel: ?del=all o ?del=<timestamp>
+  if (req.method === 'DELETE') {
+    try {
+      const del = String((req.query && req.query.del) || new URL(req.url, 'http://x').searchParams.get('del') || '');
+      if (del === 'all') {
+        await redis.del('pml:errors');
+        return res.status(200).json({ ok: true, removed: 'all' });
+      }
+      const at = Number(del);
+      if (!at) return res.status(400).json({ error: 'Falta del=all o del=<at>' });
+      const raw = (await redis.lrange('pml:errors', 0, -1)) || [];
+      const items = raw.map(e => (typeof e === 'string' ? JSON.parse(e) : e));
+      const keep = items.filter(e => e.at !== at);
+      await redis.del('pml:errors');
+      for (const e of keep.reverse()) await redis.lpush('pml:errors', JSON.stringify(e));
+      return res.status(200).json({ ok: true, removed: items.length - keep.length });
+    } catch (e) {
+      console.error('[admin-stats] delete errors:', e.message);
+      return res.status(500).json({ error: 'No se pudo borrar: ' + e.message });
+    }
   }
 
   try {
