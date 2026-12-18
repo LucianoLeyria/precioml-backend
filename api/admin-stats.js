@@ -129,6 +129,20 @@ async function load(){
   }catch(e){c.innerHTML='<div style="background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.3);color:#ef4444;padding:12px 16px;border-radius:8px;font-size:13px">'+e.message+'<\/div>';}
 }
 
+async function delErr(at){
+  try{
+    await fetch(window.location.href,{method:'DELETE',headers:{'Authorization':'Bearer '+S,'Content-Type':'application/json'},body:JSON.stringify({at:at})});
+  }catch(e){}
+  load();
+}
+async function delAllErrs(){
+  if(!confirm('Borrar todos los errores del panel?'))return;
+  try{
+    await fetch(window.location.href,{method:'DELETE',headers:{'Authorization':'Bearer '+S,'Content-Type':'application/json'},body:JSON.stringify({all:true})});
+  }catch(e){}
+  load();
+}
+
 async function sendTestDigest(){
   var btn=document.getElementById('digest-btn');
   btn.disabled=true;
@@ -255,11 +269,12 @@ function render(data){
   if(errs.length){
     var esc=function(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');};
     h+='<div class="box" style="border:1px solid #ef4444;margin-bottom:16px">';
-    h+='<h3 style="color:#ef4444">Errores recientes ('+errs.length+') - pagos y webhook<\/h3>';
-    h+='<table><thead><tr><th>Cuando<\/th><th>Tipo<\/th><th>Detalle<\/th><\/tr><\/thead><tbody>';
+    h+='<h3 style="color:#ef4444">Errores recientes ('+errs.length+') - pagos y webhook <button onclick="delAllErrs()" style="float:right;background:#ef4444;color:#fff;border:0;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer">Borrar todos<\/button><\/h3>';
+    h+='<table><thead><tr><th>Cuando<\/th><th>Tipo<\/th><th>Detalle<\/th><th><\/th><\/tr><\/thead><tbody>';
     errs.slice(0,10).forEach(function(e){
       h+='<tr><td style="color:#64748b;white-space:nowrap">'+new Date(e.at).toLocaleString('es-AR')+'<\/td>'+
-        '<td style="font-weight:600">'+esc(e.kind)+'<\/td><td style="color:#94a3b8">'+esc(e.detail)+'<\/td><\/tr>';
+        '<td style="font-weight:600">'+esc(e.kind)+'<\/td><td style="color:#94a3b8">'+esc(e.detail)+'<\/td>'+
+        '<td><button onclick="delErr('+Number(e.at)+')" title="Borrar este error" style="background:none;border:1px solid #ef4444;color:#ef4444;border-radius:6px;padding:2px 8px;font-size:12px;cursor:pointer">Borrar<\/button><\/td><\/tr>';
     });
     h+='<\/tbody><\/table><\/div>';
   }
