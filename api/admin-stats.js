@@ -75,6 +75,7 @@ tr:last-child td{border-bottom:none}
 .alert-grid .ag-lbl{font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.05em;margin-top:4px}
 .email-search{background:#0f172a;border:1px solid #334155;color:#e2e8f0;padding:7px 12px;border-radius:6px;font-size:13px;width:260px;outline:none}
 .email-search:focus{border-color:#3483fa}
+.msel{background:#0f172a;border:1px solid #3483fa;color:#e2e8f0;padding:6px 12px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;text-transform:none;letter-spacing:0}
 </style>
 </head>
 <body>
@@ -99,7 +100,7 @@ tr:last-child td{border-bottom:none}
 <\/div>
 
 <script>
-var S='', D=null, PERIOD='day';
+var S='', D=null, PERIOD='day', MONTH='cur';
 var chartI=null, chartA=null, chartR=null, chartM=null;
 
 function login(){
@@ -178,6 +179,45 @@ function filterEmails(){
   document.querySelectorAll('.email-row').forEach(function(r){
     r.style.display=r.cells[0].textContent.toLowerCase().includes(q)?'':'none';
   });
+}
+
+
+var MES=['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+function curMonthKey(){return periodKey(Date.now(),'month');}
+function selMonth(){return MONTH==='cur'?curMonthKey():MONTH;}
+function setMonth(v){MONTH=v;if(D)render(D);}
+function inMonth(ts,m){if(m==='all')return !!ts;return ts?periodKey(ts,'month')===m:false;}
+function monthLabel(k){if(k==='all')return 'Todo el historial';var p=k.split('-');return MES[Number(p[1])-1]+' '+p[0];}
+function prevMonthKey(k){var p=k.split('-');var y=Number(p[0]),m=Number(p[1])-1;if(m<1){m=12;y--;}return y+'-'+(m<10?'0'+m:m);}
+function daysInMonth(k){var p=k.split('-');return new Date(Number(p[0]),Number(p[1]),0).getDate();}
+function fillDays(buckets,k){
+  if(k==='all')return buckets;
+  var map={};buckets.forEach(function(b){map[b.key]=b.value;});
+  var out=[],n=daysInMonth(k);
+  for(var d=1;d<=n;d++){var key=k+'-'+(d<10?'0'+d:d);out.push({key:key,value:map[key]||0});}
+  return out;
+}
+function monthOptions(data){
+  var set={};set[curMonthKey()]=1;
+  ((data.installs&&data.installs.items)||[]).forEach(function(i){if(i.installedAt)set[periodKey(i.installedAt,'month')]=1;});
+  ((data.alerts&&data.alerts.items)||[]).forEach(function(i){if(i.createdAt)set[periodKey(i.createdAt,'month')]=1;});
+  (data.recentActivations||[]).forEach(function(i){if(i.activatedAt)set[periodKey(i.activatedAt,'month')]=1;});
+  var keys=Object.keys(set).sort().reverse();
+  var h='<select class="msel" onchange="setMonth(this.value)">';
+  h+='<option value="cur"'+(MONTH==='cur'?' selected':'')+'>Mes actual ('+monthLabel(curMonthKey())+')<\/option>';
+  keys.forEach(function(k){
+    if(k===curMonthKey())return;
+    h+='<option value="'+k+'"'+(MONTH===k?' selected':'')+'>'+monthLabel(k)+'<\/option>';
+  });
+  h+='<option value="all"'+(MONTH==='all'?' selected':'')+'>Todo el historial<\/option>';
+  h+='<\/select>';
+  return h;
+}
+function deltaTag(cur,prev){
+  if(prev===null||prev===undefined)return '';
+  if(prev===0)return cur>0?'<span style="color:#22c55e">nuevo<\/span>':'';
+  var d=Math.round(((cur-prev)/prev)*100);
+  return '<span style="color:'+(d>=0?'#22c55e':'#ef4444')+'">'+(d>=0?'+':'')+d+'% vs mes anterior<\/span>';
 }
 
 function setPeriod(p){
@@ -299,6 +339,26 @@ function render(data){
   h+='<\/div>';
   h+='<\/div>';
 
+  var MK=selMonth();
+  var insM=(ins.items||[]).filter(function(i){return inMonth(i.installedAt,MK);});
+  var actM=(ins.items||[]).filter(function(i){return inMonth(i.lastSeen,MK);});
+  var alM=((al.items)||[]).filter(function(i){return inMonth(i.createdAt,MK);});
+  var prM=(acts||[]).filter(function(a){return inMonth(a.activatedAt,MK);});
+  var emM=emails.filter(function(e){return inMonth(e.firstSeen,MK);});
+  var revArs=0,revUsd=0;
+  prM.forEach(function(a){if(a.amount){if(a.currency==='USD')revUsd+=Number(a.amount)||0;else revArs+=Number(a.amount)||0;}});
+  var prevK=MK==='all'?null:prevMonthKey(MK);
+  var prevIns=prevK?(ins.items||[]).filter(function(i){return inMonth(i.installedAt,prevK);}).length:null;
+  h+='<div class="section-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">Estadisticas del mes '+monthOptions(data)+'<\/div>';
+  h+='<div class="cards">'+
+    '<div class="card blue"><div class="lbl">Instalaciones nuevas<\/div><div class="val">'+insM.length.toLocaleString('es-AR')+'<\/div><div class="sub">'+(MK==='all'?'desde el inicio':deltaTag(insM.length,prevIns))+'<\/div><\/div>'+
+    '<div class="card teal"><div class="lbl">Usuarios activos<\/div><div class="val">'+actM.length.toLocaleString('es-AR')+'<\/div><div class="sub">abrieron la extension<\/div><\/div>'+
+    '<div class="card purple"><div class="lbl">Alertas creadas<\/div><div class="val">'+alM.length+'<\/div><div class="sub">en el periodo<\/div><\/div>'+
+    '<div class="card green"><div class="lbl">Premium nuevos<\/div><div class="val">'+prM.length+'<\/div><div class="sub">'+(prM.length&&insM.length?pct(prM.length,insM.length)+' de las instalaciones':'activaciones')+'<\/div><\/div>'+
+    '<div class="card orange"><div class="lbl">Ingresos<\/div><div class="val">'+ars(revArs)+'<\/div><div class="sub">'+(revUsd>0?'+ US$ '+revUsd.toFixed(2)+' (PayPal)':'MercadoPago en ARS')+'<\/div><\/div>'+
+    '<div class="card blue"><div class="lbl">Emails nuevos<\/div><div class="val">'+emM.length+'<\/div><div class="sub">capturados<\/div><\/div>'+
+    '<\/div>';
+
   h+='<div class="section-title">Resumen general<\/div>';
   h+='<div class="cards">'+
     '<div class="card blue"><div class="lbl">Instalaciones<\/div><div class="val">'+ins.total.toLocaleString('es-AR')+'<\/div><div class="sub">dispositivos unicos<\/div><\/div>'+
@@ -317,11 +377,15 @@ function render(data){
     '<\/div>';
 
   h+='<div class="section-title">Actividad en el tiempo<\/div>';
-  h+='<div class="toggle">';
-  [['day','Diario'],['week','Semanal'],['month','Mensual'],['year','Anual']].forEach(function(p){
-    h+='<button onclick="setPeriod(\\''+p[0]+'\\')" class="'+(PERIOD===p[0]?'active':'')+'">'+p[1]+'<\/button>';
-  });
-  h+='<\/div>';
+  if(MK==='all'){
+    h+='<div class="toggle">';
+    [['day','Diario'],['week','Semanal'],['month','Mensual'],['year','Anual']].forEach(function(p){
+      h+='<button onclick="setPeriod(\\''+p[0]+'\\')" class="'+(PERIOD===p[0]?'active':'')+'">'+p[1]+'<\/button>';
+    });
+    h+='<\/div>';
+  }else{
+    h+='<p style="color:#64748b;font-size:12px;margin-bottom:10px">Por dia - '+monthLabel(MK)+'<\/p>';
+  }
   h+='<div class="two">';
   h+='<div class="box"><h3>Instalaciones<\/h3><canvas id="ci"><\/canvas><\/div>';
   h+='<div class="box"><h3>Alertas creadas<\/h3><canvas id="ca"><\/canvas><\/div>';
@@ -393,14 +457,14 @@ function render(data){
   }
   h+='<\/div>';
 
-  h+='<div class="section-title">Emails registrados ('+emails.length+')<\/div>';
-  if(emails.length===0){
+  h+='<div class="section-title">Emails registrados ('+emM.length+(MK==='all'?'':' en '+monthLabel(MK))+')<\/div>';
+  if(emM.length===0){
     h+='<div class="box"><p style="color:#64748b;font-size:13px">Sin emails registrados aun<\/p><\/div>';
   }else{
     h+='<div class="box">';
     h+='<div style="margin-bottom:12px"><input id="email-filter" class="email-search" oninput="filterEmails()" placeholder="Buscar email..."/><\/div>';
     h+='<table><thead><tr><th>Email<\/th><th>Fuente<\/th><th>Registro<\/th><\/tr><\/thead><tbody>';
-    emails.forEach(function(e){
+    emM.forEach(function(e){
       var src=e.sources.map(function(s){
         var cls=s==='premium'?'green':(s==='gratis'?'teal':'blue');
         return '<span class="pill '+cls+'">'+s+'<\/span>';
@@ -410,14 +474,14 @@ function render(data){
     h+='<\/tbody><\/table><\/div>';
   }
 
-  h+='<div class="section-title">Ultimas activaciones premium<\/div>';
+  h+='<div class="section-title">Activaciones premium ('+(MK==='all'?'ultimas':monthLabel(MK))+')<\/div>';
   h+='<div class="box"><table><thead><tr>'+
     '<th>Email<\/th><th>Metodo<\/th><th>Monto<\/th><th>Activado<\/th><th>Vence<\/th><th>Estado<\/th>'+
     '<\/tr><\/thead><tbody>';
-  if(!acts||acts.length===0){
-    h+='<tr><td colspan="6" style="color:#64748b;text-align:center;padding:24px">Sin activaciones aun<\/td><\/tr>';
+  if(prM.length===0){
+    h+='<tr><td colspan="6" style="color:#64748b;text-align:center;padding:24px">Sin activaciones en este periodo<\/td><\/tr>';
   }else{
-    acts.slice(0,20).forEach(function(u){
+    prM.slice(0,MK==='all'?20:200).forEach(function(u){
       var estado=u.active
         ?'<span class="pill green">Activo<\/span>'
         :(u.subscriptionCancelled?'<span class="pill red">Cancelado<\/span>':'<span class="pill grey">Vencido<\/span>');
@@ -435,10 +499,11 @@ function render(data){
 
   document.getElementById('content').innerHTML=h;
 
-  chartI=drawBarChart(chartI,'ci',bucket(ins.items,'installedAt',PERIOD),'Instalaciones','#3483fa');
-  chartA=drawBarChart(chartA,'ca',bucket(al.items,'createdAt',PERIOD),'Alertas','#2dd4bf');
-  var revenueItems=(acts||[]).filter(function(a){return a.amount&&a.currency!=='USD';});
-  chartR=drawBarChart(chartR,'cr',bucket(revenueItems,'activatedAt',PERIOD,'amount'),'Ingresos','#a78bfa');
+  var PER=MK==='all'?PERIOD:'day';
+  chartI=drawBarChart(chartI,'ci',fillDays(bucket(insM,'installedAt',PER),MK),'Instalaciones','#3483fa');
+  chartA=drawBarChart(chartA,'ca',fillDays(bucket(alM,'createdAt',PER),MK),'Alertas','#2dd4bf');
+  var revenueItems=prM.filter(function(a){return a.amount&&a.currency!=='USD';});
+  chartR=drawBarChart(chartR,'cr',fillDays(bucket(revenueItems,'activatedAt',PER,'amount'),MK),'Ingresos','#a78bfa');
 
   if(chartM){chartM.destroy();chartM=null;}
   var cmEl=document.getElementById('cm');
